@@ -1,0 +1,27 @@
+{% macro version(build) -%}
+  <span class="version">{{ build.bundle_version }}{% if build.build_number %} <span class="number">({{ build.build_number }})</span>{% endif %}</span>
+{%- endmacro %}
+{% macro details(build) -%}
+  <span class="details">
+    {% if build.created_at %}<time datetime="{{ build.created_at.isoformat() }}">{{ build.created_at.strftime('%d.%m.%Y %H:%M UTC') }}</time>{% endif %}
+    <span>{{ build.human_file_size | replace('.', ',') | replace('GB', ' ГБ') | replace('MB', ' МБ') | replace('KB', ' КБ') | replace('B', ' Б') }}</span>
+  </span>
+{%- endmacro %}
+{% macro stack() -%}
+<svg aria-hidden="true" class="stack" viewBox="0 0 300 240" fill="none">
+      <defs>
+        <linearGradient id="glass" x1="0" x2="0.84" y1="0" y2="0.96">
+          <stop stop-color="#f8ffff" stop-opacity=".85"/>
+          <stop offset="1" stop-color="#a7a5ff" stop-opacity=".3"/>
+        </linearGradient>
+        <path id="layer" d="M131 23Q150 13 169 23L255 66Q274 76 255 86L169 129Q150 139 131 129L45 86Q26 76 45 66Z"/>
+      </defs>
+      <g stroke="#d3d5ff" stroke-width="1.5">
+        <use href="#layer" y="88" fill="#9292fb" opacity=".27"/>
+        <use href="#layer" y="59" fill="url(#glass)" opacity=".55"/>
+        <use href="#layer" y="30" fill="url(#glass)" opacity=".74"/>
+        <use href="#layer" fill="url(#glass)"/>
+      </g>
+      <path d="m116 75 24 12 43-22" stroke="white" stroke-width="8" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+{%- endmacro %}

@@ -1,9 +1,10 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
+from app_distribution_server.build_info import BuildInfo
 from app_distribution_server.errors import NotFoundError
 from app_distribution_server.history import authorized_builds
 
@@ -27,21 +28,46 @@ def history_page(request: Request) -> HTMLResponse:
     )
 
 
-@router.get("/api/history", response_class=HTMLResponse)
-def history_entries(
-    request: Request,
-    authorization: Annotated[str, Header()] = "",
-) -> Response:
+def _history_builds(authorization: Annotated[str, Header()] = "") -> list[BuildInfo] | None:
     scheme, _, credential = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
     try:
-        if scheme.lower() != "bearer":
-            raise NotFoundError()
-        builds = authorized_builds(credential)
+        return authorized_builds(credential)
     except NotFoundError:
+        return None
+
+
+HistoryBuilds = Annotated[list[BuildInfo] | None, Depends(_history_builds)]
+
+
+@router.get("/api/history", response_class=HTMLResponse)
+def history_entries(request: Request, builds: HistoryBuilds) -> Response:
+    if builds is None:
         return Response(status_code=404, headers=PRIVATE_HEADERS)
     return templates.TemplateResponse(
         request=request,
         name="history-items.jinja.html",
         context={"builds": builds},
+        headers=PRIVATE_HEADERS,
+    )
+
+
+@router.get("/api/history/summary")
+def history_summary(builds: HistoryBuilds) -> Response:
+    if builds is None:
+        return Response(status_code=404, headers=PRIVATE_HEADERS)
+    if not builds:
+        return JSONResponse(None, headers=PRIVATE_HEADERS)
+
+    latest = builds[0]
+    return JSONResponse(
+        {
+            "app_title": latest.app_title,
+            "platform": latest.platform.display_name,
+            "bundle_version": latest.bundle_version,
+            "build_number": latest.build_number,
+            "created_at": latest.created_at.isoformat() if latest.created_at else None,
+        },
         headers=PRIVATE_HEADERS,
     )

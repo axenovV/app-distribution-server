@@ -1,33 +1,94 @@
-{% extends "base.jinja.html" %}
-
-{% block content %}
-  <main>
-    <h1>{{ build_info.app_title }}</h1>
-    <pre>{{ build_info.platform.display_name }}</pre>
-    <pre>{{ build_info.bundle_version }}</pre>
-    <pre>{{ build_info.human_file_size }}</pre>
-    {% if build_info.created_at %}
-      <time datetime="{{ build_info.created_at }}">{{ build_info.created_at }}</time>
-    {% endif %}
-
-    <div class="card">
-      <div class="qr">
-        {{qr_code_svg|safe}}
+{% from "build-parts.jinja.html" import version, details, stack %}
+{% set ios = build_info.platform.value == "ios" %}
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ page_title }}</title>
+    <link rel="stylesheet" href="/static/build.css">
+    <link rel="stylesheet" href="/static/install.css">
+    <script defer src="/static/install.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-linejoin="round" stroke-linecap="round" stroke-width="2" aria-hidden="true">
+          <rect x="5" y="2" width="14" height="20" rx="3"/>
+          <path d="M12 6v8m-3-3 3 3 3-3m-4 4h2"/>
+        </svg>
+        Установка приложения
+        <button id="copy" type="button" aria-label="Скопировать ссылку" title="Скопировать ссылку" hidden>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-linecap="round" stroke-width="2" aria-hidden="true">
+            <path d="m9 15 6-6m-4-2 2-2a4.25 4.25 0 0 1 6 6l-2 2m-4 4-2 2a4.25 4.25 0 0 1-6-6l2-2"/>
+          </svg>
+          <span>Скопировать ссылку</span>
+        </button>
+      </header>
+      <div id="feedback" role="status"></div>
+      <input id="url" aria-label="Ссылка на сборку" readonly hidden>
+      <div class="app">
+        <h1>{{ build_info.app_title }}</h1>
+        <span class="platform">{{ build_info.platform.display_name }}</span>
       </div>
-
-      <div class="install">
-        <a href="{{install_url}}">Install</a>
-      </div>
-    </div>
-
-    {% if logo_url %}
-      <div class="logo">
-          <img src="{{logo_url}}" alt="logo" />
-      </div>
-    {% endif %}
-  </main>
-  <footer>
-    Powered by
-    <a href="https://github.com/significa/app-distribution-server">significa/app-distribution-server</a>.
-  </footer>
-{% endblock %}
+      <article>
+        <div class="build">
+          {{ stack() }}
+          <h2>Готово к установке</h2>
+          {{ version(build_info) }}
+          {{ details(build_info) }}
+          <a class="install" href="{{ install_url }}">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true">
+              <path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+            </svg>
+            {% if ios %}Установить на iPhone{% else %}Скачать APK{% endif %}
+          </a>
+        </div>
+        <button id="qr-toggle" type="button" aria-controls="qr-code" aria-expanded="false" hidden>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h4m-7 0v4h3m4-2v3M21 13v2"/>
+          </svg>
+          <span>Показать QR-код</span>
+        </button>
+        <figure id="qr-code">
+          <div class="qr" role="img" aria-label="QR-код для установки">{{ qr_code_svg | safe }}</div>
+          <figcaption>Наведите камеру {{ "iPhone" if ios else "телефона" }}</figcaption>
+        </figure>
+      </article>
+      <section>
+        <h2>Как установить</h2>
+        <ol>
+          {% if ios %}
+          <li>Откройте эту страницу в Safari на iPhone.</li>
+          <li>Нажмите «Установить на iPhone» и подтвердите установку.</li>
+          <li>Дождитесь появления приложения на экране «Домой».</li>
+          {% else %}
+          <li>Откройте эту страницу на устройстве Android.</li>
+          <li>Нажмите «Скачать APK» и откройте загруженный файл.</li>
+          <li>Проверьте название приложения и подтвердите установку.</li>
+          {% endif %}
+        </ol>
+        <details>
+          <summary>Не получается установить?</summary>
+          {% if ios %}
+          <p>Если ссылка открылась внутри мессенджера, скопируйте её в Safari.
+            Проверьте подключение к интернету и свободное место на устройстве.</p>
+          <p>Если установка прерывается, уточните у разработчика, включён ли ваш iPhone
+            в профиль этой сборки. Сообщите версию и время загрузки.</p>
+          {% else %}
+          <p>Проверьте, что файл скачался полностью и на устройстве достаточно места.
+            Если система блокирует установку или сообщает о конфликте подписи,
+            отправьте текст ошибки разработчику.</p>
+          {% endif %}
+        </details>
+      </section>
+      {% if logo_url and logo_url != "/static/logo.svg" %}
+      <footer><img src="{{ logo_url }}" alt=""></footer>
+      {% endif %}
+    </main>
+  </body>
+</html>

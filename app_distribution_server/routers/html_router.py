@@ -42,6 +42,11 @@ def render_get_item_installation_page(
     return templates.TemplateResponse(
         request=request,
         name="download-page.jinja.html",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+        },
         context={
             "page_title": f"{build_info.app_title} @{build_info.bundle_version} - {APP_TITLE}",
             "build_info": build_info,

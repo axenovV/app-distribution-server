@@ -14,7 +14,8 @@ def get_qr_code_svg(qr_content):
         svgclass="",
         lineclass="",
         scale=5,
-        quiet_zone=0,
+        quiet_zone=4,
+        omithw=True,
     )
 
     return svg_bytes_buffer.getvalue().decode("utf-8")
