@@ -7,10 +7,12 @@ from fastapi.templating import Jinja2Templates
 from app_distribution_server.build_info import BuildInfo
 from app_distribution_server.errors import NotFoundError
 from app_distribution_server.history import authorized_builds
+from app_distribution_server.page_version import PAGE_VERSION
 
 router = APIRouter(include_in_schema=False)
 templates = Jinja2Templates(directory="templates")
 PRIVATE_HEADERS = {
+    "X-Page-Version": PAGE_VERSION,
     "Cache-Control": "private, no-store",
     "Referrer-Policy": "no-referrer",
     "X-Robots-Tag": "noindex, nofollow, noarchive",
@@ -24,7 +26,10 @@ PRIVATE_HEADERS = {
 @router.get("/history", response_class=HTMLResponse)
 def history_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
-        request=request, name="history.jinja.html", headers=PRIVATE_HEADERS
+        request=request,
+        name="history.jinja.html",
+        headers=PRIVATE_HEADERS,
+        context={"page_version": PAGE_VERSION},
     )
 
 

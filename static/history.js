@@ -23,10 +23,29 @@ function unavailable() {
   showMessage("Ссылка недоступна", "Проверьте, что скопировали ссылку целиком, или запросите новую у команды.");
 }
 
+function refreshPageIfChanged(response) {
+  const version = response.headers.get("X-Page-Version");
+  if (!version || version === document.documentElement.dataset.version) {
+    return;
+  }
+  // During a rolling deploy the HTML and API may briefly come from different
+  // workers. Throttle reloads per history entry, preserving its back button.
+  const now = Date.now();
+  if (now - (history.state?.lastReload || 0) < 30000) {
+    return;
+  }
+  history.replaceState({ ...history.state, lastReload: now }, "");
+  currentRequest.abort();
+  location.reload();
+}
+
 async function request(path, key, signal) {
   const response = await fetch(path, {
     headers: { Authorization: "Bearer " + key }, signal, cache: "no-store", redirect: "error",
   });
+  if (!signal.aborted) {
+    refreshPageIfChanged(response);
+  }
   if (response.status === 404) {
     return null;
   }
@@ -132,7 +151,7 @@ async function showBuilds(key, signal) {
 }
 
 let currentRequest;
-async function loadHistory() {
+async function loadHistory({ background = false } = {}) {
   currentRequest?.abort();
   currentRequest = new AbortController();
   const { signal } = currentRequest;
@@ -142,7 +161,9 @@ async function loadHistory() {
     unavailable();
     return;
   }
-  showMessage(keys.length === 1 ? "Загружаем сборки…" : "Загружаем приложения…", "");
+  if (!background) {
+    showMessage(keys.length === 1 ? "Загружаем сборки…" : "Загружаем приложения…", "");
+  }
   try {
     if (keys.length === 1) {
       await showBuilds(keys[0], signal);
@@ -159,6 +180,11 @@ async function loadHistory() {
 back.addEventListener("click", () => history.back());
 window.addEventListener("hashchange", loadHistory);
 window.addEventListener("pageshow", loadHistory);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && panel.hasChildNodes()) {
+    loadHistory({ background: true });
+  }
+});
 window.addEventListener("pagehide", () => {
   currentRequest?.abort();
   panel.replaceChildren();

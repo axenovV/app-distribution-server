@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app_distribution_server import config, history, storage
 from app_distribution_server.app import app
 from app_distribution_server.build_info import BuildInfo, Platform
+from app_distribution_server.page_version import PAGE_VERSION
 from app_distribution_server.qrcode import get_qr_code_svg
 from tests.test_compatibility import BASE_URL, _existing_link, _ipa, _read
 
@@ -32,6 +33,8 @@ def _install_page(client: TestClient, path: str, platform: Platform) -> str:
     assert "noindex" in response.headers["x-robots-tag"]
     html = response.text
     assert '<html lang="ru">' in html
+    for asset in ("build.css", "install.css", "install.js"):
+        assert f'"/static/{asset}?v={PAGE_VERSION}"' in html
     if platform == Platform.ios:
         target = f"itms-services://?action=download-manifest&url={BASE_URL}{path}/app.plist"
         label = "Установить на iPhone"

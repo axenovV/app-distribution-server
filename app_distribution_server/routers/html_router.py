@@ -12,6 +12,7 @@ from app_distribution_server.config import (
     LOGO_URL,
     get_absolute_url,
 )
+from app_distribution_server.page_version import PAGE_VERSION
 from app_distribution_server.qrcode import get_qr_code_svg
 from app_distribution_server.storage import (
     load_build_info,
@@ -48,6 +49,7 @@ def render_get_item_installation_page(
             "X-Robots-Tag": "noindex, nofollow, noarchive",
         },
         context={
+            "page_version": PAGE_VERSION,
             "page_title": f"{build_info.app_title} @{build_info.bundle_version} - {APP_TITLE}",
             "build_info": build_info,
             "install_url": install_url,
