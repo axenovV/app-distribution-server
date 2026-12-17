@@ -1,6 +1,7 @@
 const panel = document.getElementById("history");
 const back = document.getElementById("back");
 const keyPattern = /^[a-f0-9]{64}\.[A-Za-z0-9_-]{43}$/;
+const memberPattern = /^g\.[a-f0-9]{64}\.([a-f0-9]{64})\.[A-Za-z0-9_-]{43}$/;
 const dateFormat = new Intl.DateTimeFormat("ru-RU", {
   day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
 });
@@ -90,19 +91,53 @@ function appRow(key, build) {
   return row;
 }
 
-async function showApps(keys, signal) {
-  // A list is a set of independently revocable links. Never send the complete
-  // fragment to the server or store it in cookies or local storage.
-  const results = await Promise.allSettled(keys.map(async (key) => {
+async function groupMembers(keys, signal) {
+  // The fragment stays in this tab. The group lookup is independent of the page URL.
+  const bytes = new TextEncoder().encode(keys.join("~"));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const token = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+  const response = await request("/api/history/group", token, signal);
+  if (!response) {
+    return [];
+  }
+  const { members } = await response.json();
+  if (!Array.isArray(members) || members.length > 50) {
+    throw new Error();
+  }
+  const seen = new Set(keys.map(key => key.split(".")[0]));
+  return members.filter(key => {
+    const match = typeof key === "string" && memberPattern.exec(key);
+    if (!match) {
+      throw new Error();
+    }
+    if (seen.has(match[1])) {
+      return false;
+    }
+    seen.add(match[1]);
+    return true;
+  });
+}
+
+function appRows(keys, signal) {
+  return Promise.allSettled(keys.map(async (key) => {
     const response = await request("/api/history/summary", key, signal);
     if (!response) {
       return null;
     }
     return appRow(key, await response.json());
   }));
+}
+
+async function showApps(keys, signal) {
+  // The original links still work if the optional group lookup is unavailable.
+  const [base, extra] = await Promise.all([
+    appRows(keys, signal),
+    groupMembers(keys, signal).then(members => appRows(members, signal)).catch(() => null),
+  ]);
   if (signal.aborted) {
     return;
   }
+  const results = base.concat(extra ?? []);
   const list = element("ol", "", "apps");
   for (const result of results) {
     if (result.status === "fulfilled" && result.value) {
@@ -110,7 +145,7 @@ async function showApps(keys, signal) {
     }
   }
   if (list.childElementCount === 0) {
-    if (results.some((r) => r.status === "rejected")) {
+    if (!extra || results.some((r) => r.status === "rejected")) {
       throw new Error();
     }
     unavailable();
@@ -118,7 +153,7 @@ async function showApps(keys, signal) {
   }
   document.title = "Приложения · История сборок";
   panel.replaceChildren(element("h1", "Приложения"), list);
-  if (list.childElementCount < keys.length) {
+  if (!extra || list.childElementCount < results.length) {
     panel.append(element("p", "Часть приложений сейчас недоступна."));
   }
 }
@@ -157,7 +192,8 @@ async function loadHistory({ background = false } = {}) {
   const { signal } = currentRequest;
   const keys = [...new Set(location.hash.slice(1).split("~"))];
   back.hidden = keys.length !== 1 || !history.state?.fromList;
-  if (keys.length > 10 || !keys.every(key => keyPattern.test(key))) {
+  const singleMember = keys.length === 1 && memberPattern.test(keys[0]);
+  if (!singleMember && (keys.length > 10 || !keys.every(key => keyPattern.test(key)))) {
     unavailable();
     return;
   }

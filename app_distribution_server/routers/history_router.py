@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 
+from app_distribution_server import history_group
 from app_distribution_server.build_info import BuildInfo
 from app_distribution_server.errors import NotFoundError
 from app_distribution_server.history import authorized_builds
@@ -33,11 +34,27 @@ def history_page(request: Request) -> HTMLResponse:
     )
 
 
-def _history_builds(authorization: Annotated[str, Header()] = "") -> list[BuildInfo] | None:
+def _bearer(authorization: Annotated[str, Header()] = "") -> str:
     scheme, _, credential = authorization.partition(" ")
-    if scheme.lower() != "bearer":
-        return None
+    return credential if scheme.lower() == "bearer" else ""
+
+
+Bearer = Annotated[str, Depends(_bearer)]
+
+
+@router.get("/api/history/group")
+def history_group_members(credential: Bearer) -> Response:
     try:
+        members = history_group.members(credential)
+    except NotFoundError:
+        return Response(status_code=404, headers=PRIVATE_HEADERS)
+    return JSONResponse({"members": members}, headers=PRIVATE_HEADERS)
+
+
+def _history_builds(credential: Bearer) -> list[BuildInfo] | None:
+    try:
+        if credential.startswith("g."):
+            return history_group.authorized_builds(credential)
         return authorized_builds(credential)
     except NotFoundError:
         return None
