@@ -14,7 +14,6 @@ from app_distribution_server.config import (
 )
 from app_distribution_server.qrcode import get_qr_code_svg
 from app_distribution_server.storage import (
-    get_upload_asserted_platform,
     load_build_info,
 )
 
@@ -28,19 +27,17 @@ templates = Jinja2Templates(directory="templates")
     response_class=HTMLResponse,
     summary="Render the HTML installation page for the specified item ID",
 )
-async def render_get_item_installation_page(
+def render_get_item_installation_page(
     request: Request,
     upload_id: str,
 ) -> HTMLResponse:
-    platform = get_upload_asserted_platform(upload_id)
+    build_info = load_build_info(upload_id)
 
-    if platform == Platform.ios:
+    if build_info.platform == Platform.ios:
         plist_url = get_absolute_url(f"/get/{upload_id}/app.plist")
         install_url = f"itms-services://?action=download-manifest&url={plist_url}"
     else:
         install_url = get_absolute_url(f"/get/{upload_id}/app.apk")
-
-    build_info = load_build_info(upload_id)
 
     return templates.TemplateResponse(
         request=request,

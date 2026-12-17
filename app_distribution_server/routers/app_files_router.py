@@ -2,19 +2,20 @@ from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from app_distribution_server.build_info import (
+    BuildInfo,
     Platform,
 )
 from app_distribution_server.config import (
     get_absolute_url,
 )
+from app_distribution_server.errors import NotFoundError
 from app_distribution_server.storage import (
     get_app_file_presigned_url,
-    get_upload_asserted_platform,
-    load_app_file,
+    iter_app_file,
     load_build_info,
 )
 
@@ -23,20 +24,23 @@ router = APIRouter(tags=["App files"])
 templates = Jinja2Templates(directory="templates")
 
 
+def _build(upload_id: str, expected_platform: Platform) -> BuildInfo:
+    build = load_build_info(upload_id)
+    if build.platform != expected_platform:
+        raise NotFoundError()
+    return build
+
+
+@router.head("/get/{upload_id}/app.plist", include_in_schema=False)
 @router.get(
     "/get/{upload_id}/app.plist",
     response_class=HTMLResponse,
 )
-async def get_item_plist(
+def get_item_plist(
     request: Request,
     upload_id: str,
 ) -> HTMLResponse:
-    get_upload_asserted_platform(
-        upload_id,
-        expected_platform=Platform.ios,
-    )
-
-    build_info = load_build_info(upload_id)
+    build_info = _build(upload_id, Platform.ios)
 
     return templates.TemplateResponse(
         request=request,
@@ -54,19 +58,13 @@ async def get_item_plist(
 @router.head(
     "/get/{upload_id}/app.{file_type}",
 )
-async def head_app_file(
+def head_app_file(
     upload_id: str,
     file_type: Literal["ipa", "apk"],
 ) -> Response:
-    """Быстрый HEAD: только метаданные из build_info, без обращения к S3.
-
-    iOS OTA делает HEAD перед GET. Если ответить медленно или редиректом
-    на presigned URL (S3 не разрешает HEAD по GET-подписи), iOS прервёт
-    установку. Поэтому HEAD обслуживается локально и мгновенно.
-    """
+    """Answer OTA probes from metadata, without issuing a signed GET redirect."""
     expected_platform = Platform.ios if file_type == "ipa" else Platform.android
-    get_upload_asserted_platform(upload_id, expected_platform=expected_platform)
-    build_info = load_build_info(upload_id)
+    build_info = _build(upload_id, expected_platform)
 
     return Response(
         status_code=200,
@@ -82,23 +80,21 @@ async def head_app_file(
     "/get/{upload_id}/app.{file_type}",
     response_class=HTMLResponse,
 )
-async def get_app_file(
+def get_app_file(
     upload_id: str,
     file_type: Literal["ipa", "apk"],
 ) -> Response:
     expected_platform = Platform.ios if file_type == "ipa" else Platform.android
-    get_upload_asserted_platform(upload_id, expected_platform=expected_platform)
 
-    build_info = load_build_info(upload_id)
+    build_info = _build(upload_id, expected_platform)
 
     # Если S3 — редиректим клиента прямо на presigned URL,
     # не пропуская файл через бэкенд.
     presigned_url = get_app_file_presigned_url(build_info)
     if presigned_url is not None:
-        return RedirectResponse(url=presigned_url, status_code=302)
-
-    # Локальный osfs / fallback — старое поведение с буфером в памяти.
-    app_file_content = load_app_file(build_info)
+        return RedirectResponse(
+            url=presigned_url, status_code=302, headers={"Cache-Control": "no-store"}
+        )
 
     created_at_prefix = (
         build_info.created_at.strftime("%Y-%m-%d_%H-%M-%S") if build_info.created_at else ""
@@ -109,8 +105,11 @@ async def get_app_file(
     safe_filename = quote(file_name)
     content_disposition = f"attachment; filename*=UTF-8''{safe_filename}.{file_type}"
 
-    return Response(
-        content=app_file_content,
+    return StreamingResponse(
+        content=iter_app_file(build_info),
         media_type="application/octet-stream",
-        headers={"Content-Disposition": content_disposition},
+        headers={
+            "Content-Disposition": content_disposition,
+            "Content-Length": str(build_info.file_size),
+        },
     )

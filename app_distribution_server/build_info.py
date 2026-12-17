@@ -1,4 +1,3 @@
-import io
 import os
 import plistlib
 import re
@@ -7,14 +6,14 @@ import tempfile
 import zipfile
 from datetime import datetime, timezone
 from enum import Enum
-from io import BytesIO
+from typing import BinaryIO
 from uuid import uuid4
+from xml.parsers.expat import ExpatError
 
 from androguard.core.apk import APK, get_apkid
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app_distribution_server.errors import InvalidFileTypeError
-from app_distribution_server.logger import logger
 
 
 class Platform(str, Enum):
@@ -57,11 +56,18 @@ class LegacyAppInfo(BaseModel):
         return v
 
 
-class BuildInfo(LegacyAppInfo):
+class UploadResponse(LegacyAppInfo):
+    """Preserve the exact JSON contract for existing integrations."""
+
     upload_id: str
     file_size: int
     created_at: datetime | None
     platform: Platform
+
+
+class BuildInfo(UploadResponse):
+    build_number: str | None = None
+    project: str = Field(default="default", pattern=r"^[a-zA-Z0-9_-]{1,64}$")
 
     @property
     def human_file_size(self) -> str:
@@ -81,84 +87,87 @@ class BuildInfo(LegacyAppInfo):
         return f"{self.file_size / one_kb**3:.2f}GB"
 
 
-def get_build_info_from_ipa(
-    upload_id: str,
-    ipa_file: BytesIO,
-) -> BuildInfo:
-    with zipfile.ZipFile(ipa_file, "r") as ipa:
-        for file in ipa.namelist():
-            if file.endswith(".app/Info.plist"):
-                plist_file_content = ipa.read(file)
+# Keep only the small manifest in memory, even when a build contains extensions.
+MAX_PLIST_SIZE = 4 * 1024 * 1024
+MAX_APK_METADATA_SIZE = 64 * 1024 * 1024
+CHUNK_SIZE = 1024 * 1024
 
-                info = plistlib.loads(plist_file_content)
-                bundle_id = info.get("CFBundleIdentifier")
-                app_title = info.get("CFBundleDisplayName")
-                bundle_version = info.get("CFBundleShortVersionString")
 
-                if bundle_id is None or app_title is None or bundle_version is None:
-                    logger.error("Failed to extract plist file information")
+def _ios_metadata(stream: BinaryIO) -> tuple[str, str, str, str | None]:
+    with zipfile.ZipFile(stream) as archive:
+        plists = [
+            entry for entry in archive.infolist() if entry.filename.endswith(".app/Info.plist")
+        ]
+        if not plists:
+            raise InvalidFileTypeError()
+        # Prefer Payload/<app>.app over embedded watch apps, keep older layouts readable.
+        main = min(plists, key=lambda entry: entry.filename.count("/"))
+        if main.file_size > MAX_PLIST_SIZE:
+            raise InvalidFileTypeError()
+        info = plistlib.loads(archive.read(main))
+        if not isinstance(info, dict):
+            raise InvalidFileTypeError()
+        title = info.get("CFBundleDisplayName") or info.get("CFBundleName")
+        if not title:
+            raise InvalidFileTypeError()
+        number = info.get("CFBundleVersion")
+        return (
+            info["CFBundleIdentifier"],
+            title,
+            info["CFBundleShortVersionString"],
+            str(number) if number is not None else None,
+        )
+
+
+def _android_metadata(stream: BinaryIO) -> tuple[str, str, str, str | None]:
+    # Androguard loads its input into memory. Give it just the entries it
+    # needs for the name and versions. Save the original, signed APK unchanged.
+    with tempfile.NamedTemporaryFile(suffix=".apk") as target:
+        with zipfile.ZipFile(stream) as archive, zipfile.ZipFile(target, "w") as metadata:
+            for name in ("AndroidManifest.xml", "resources.arsc"):
+                if name == "resources.arsc" and name not in archive.namelist():
+                    continue
+                entry = archive.getinfo(name)
+                if entry.file_size > MAX_APK_METADATA_SIZE:
                     raise InvalidFileTypeError()
-
-                return BuildInfo(
-                    upload_id=upload_id,
-                    platform=Platform.ios,
-                    app_title=app_title,
-                    bundle_id=bundle_id,
-                    bundle_version=bundle_version,
-                    created_at=datetime.now(timezone.utc),
-                    file_size=ipa_file.getbuffer().nbytes,
-                )
-
-    logger.error("Could not find plist file in bundle")
-    raise InvalidFileTypeError()
+                with archive.open(entry) as source, metadata.open(name, "w") as output:
+                    shutil.copyfileobj(source, output, CHUNK_SIZE)
+        target.flush()
+        try:
+            bundle_id, number, version = get_apkid(target.name)
+            title = APK(target.name).get_app_name()
+        except (IndexError, TypeError, AttributeError) as exc:
+            raise InvalidFileTypeError() from exc
+        return bundle_id, title, version, number
 
 
-def get_build_info_from_apk(
-    upload_id: str,
-    apk_file: BytesIO,
-) -> BuildInfo:
-    tempdir = tempfile.mkdtemp()
-    file_name = "app.apk"
-    file_path = os.path.join(tempdir, file_name)
+def get_build_info(platform: Platform, stream: BinaryIO) -> BuildInfo:
+    file_size = stream.seek(0, os.SEEK_END)
+    stream.seek(0)
 
     try:
-        with open(file_path, "wb") as f:
-            f.write(apk_file.read())
-
-        bundle_id, _, version_name = get_apkid(file_path)
-        apk = APK(file_path)
-        app_title = apk.get_app_name()
-
+        if platform == Platform.ios:
+            bundle_id, title, version, number = _ios_metadata(stream)
+        else:
+            bundle_id, title, version, number = _android_metadata(stream)
         return BuildInfo(
-            upload_id=upload_id,
-            platform=Platform.android,
-            app_title=app_title,
+            upload_id=str(uuid4()),
+            platform=platform,
+            app_title=title,
             bundle_id=bundle_id,
-            bundle_version=version_name,
+            bundle_version=version,
+            build_number=number,
             created_at=datetime.now(timezone.utc),
-            file_size=apk_file.getbuffer().nbytes,
+            file_size=file_size,
         )
+    except (
+        zipfile.BadZipFile,
+        plistlib.InvalidFileException,
+        ExpatError,
+        KeyError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
+        raise InvalidFileTypeError() from exc
     finally:
-        shutil.rmtree(tempdir)
-
-
-def get_build_info(
-    platform: Platform,
-    app_file_content: bytes,
-):
-    upload_id = str(uuid4())
-
-    logger.debug(f"Obtaining build info from {upload_id!r}")
-
-    file_contents_stream = io.BytesIO(app_file_content)
-
-    if platform == Platform.ios:
-        return get_build_info_from_ipa(
-            upload_id,
-            file_contents_stream,
-        )
-
-    return get_build_info_from_apk(
-        upload_id,
-        file_contents_stream,
-    )
+        stream.seek(0)

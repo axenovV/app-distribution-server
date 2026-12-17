@@ -22,10 +22,13 @@ application building, just sharing files with a simple, public install page.
 
 ## Usage
 
-To run with Docker:
+For a new installation, generate a random token and supply it to Docker.
+For an upgrade, reuse the value configured in the existing clients instead.
 
 ```sh
+export UPLOADS_SECRET_AUTH_TOKEN="$(openssl rand -hex 32)"
 docker run \
+  -e UPLOADS_SECRET_AUTH_TOKEN \
   -p 8000:8000 \
   -v ./uploads:/uploads \
   ghcr.io/significa/app-distribution-server
@@ -37,7 +40,7 @@ To upload your built iOS or Android app, just run:
 curl -X "POST" \
   "http://localhost:8000/upload" \
   -H "Accept: application/json" \
-  -H "X-Auth-Token: secret" \
+  -H "X-Auth-Token: ${UPLOADS_SECRET_AUTH_TOKEN}" \
   -H "Content-Type: multipart/form-data" \
   -F "app_file=@your-app-build.ipa"
 ```
@@ -47,6 +50,11 @@ Where `your-app-build.ipa` is your iOS IPA build or Android APK (ex: `your-app-b
 This will return a link to the installation page.
 
 More documentation in the Swagger OpenAPI explorer available on `/docs`.
+
+## Build history
+
+[Настройка истории и выпуск ссылки для тестировщиков](HISTORY.md).
+History is opt-in. Existing upload requests, installation URLs and API response fields stay the same.
 
 ## Upgrading / migration to v2
 
@@ -67,8 +75,10 @@ uploaded prior to v2.
 
 ## Configuration
 
-- `UPLOADS_SECRET_AUTH_TOKEN`: Token used to upload builds. **Don't forget to change it!**
-  Default: `secret`.
+- `UPLOADS_SECRET_AUTH_TOKEN` authorizes uploads, latest-build queries and deletion
+  for the default project. Configure the **same value as existing clients** before
+  upgrading. If omitted, these operations are disabled for the default project.
+  Existing installation links continue to work.
 
 - `APP_BASE_URL`: The front-facing app URL for link generation.
   Defaults to `http://localhost:8000`.
@@ -90,8 +100,8 @@ uploaded prior to v2.
   Example for Timeweb Cloud S3:
   ```bash
   STORAGE_URL=s3://your-bucket-name
-  AWS_ACCESS_KEY_ID=your-access-key
-  AWS_SECRET_ACCESS_KEY=your-secret-key
+  AWS_ACCESS_KEY_ID=<access-key-id>
+  AWS_SECRET_ACCESS_KEY=<private-key-from-your-secret-store>
   AWS_ENDPOINT_URL=https://s3.twcstorage.ru
   AWS_REGION=ru-1
   ```

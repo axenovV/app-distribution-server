@@ -1,149 +1,91 @@
 import secrets
+import time
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Path, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Path, UploadFile
 from fastapi.responses import PlainTextResponse
 from fastapi.security import APIKeyHeader
 
-from app_distribution_server.build_info import (
-    BuildInfo,
-    Platform,
-    get_build_info,
-)
-from app_distribution_server.config import (
-    UPLOADS_SECRET_AUTH_TOKEN,
-    get_absolute_url,
-)
-from app_distribution_server.errors import (
-    InvalidFileTypeError,
-    NotFoundError,
-    UnauthorizedError,
-)
+from app_distribution_server import config
+from app_distribution_server.build_info import BuildInfo, Platform, UploadResponse, get_build_info
+from app_distribution_server.errors import InvalidFileTypeError, NotFoundError, UnauthorizedError
 from app_distribution_server.logger import logger
 from app_distribution_server.storage import (
     delete_upload,
     get_latest_upload_id_by_bundle_id,
-    get_upload_asserted_platform,
     load_build_info,
     save_upload,
 )
 
-x_auth_token_dependency = APIKeyHeader(name="X-Auth-Token")
+router = APIRouter(tags=["API"])
 
 
-def x_auth_token_validator(
-    x_auth_token: str = Depends(x_auth_token_dependency),
-):
-    if not secrets.compare_digest(x_auth_token, UPLOADS_SECRET_AUTH_TOKEN):
-        raise UnauthorizedError()
+def authenticated_project(token: Annotated[str, Depends(APIKeyHeader(name="X-Auth-Token"))]) -> str:
+    for project, expected in config.PROJECT_TOKENS.items():
+        if secrets.compare_digest(token.encode(), expected.encode()):
+            return project
+    raise UnauthorizedError()
 
 
-router = APIRouter(
-    tags=["API"],
-    dependencies=[Depends(x_auth_token_validator)],
-)
+Project = Annotated[str, Depends(authenticated_project)]
 
 
 def _upload_app(
-    app_file: UploadFile,
+    background: BackgroundTasks,
+    app_file: Annotated[UploadFile, File(description="An IPA or APK build")],
+    project: Project,
 ) -> BuildInfo:
-    platform: Platform
-
-    if app_file.filename is None:
-        raise InvalidFileTypeError()
-
-    if app_file.filename.endswith(".ipa"):
+    name = (app_file.filename or "").lower()
+    if name.endswith(".ipa"):
         platform = Platform.ios
-
-    elif app_file.filename.endswith(".apk"):
+    elif name.endswith(".apk"):
         platform = Platform.android
-
     else:
         raise InvalidFileTypeError()
 
-    app_file_content = app_file.file.read()
+    started = time.monotonic()
+    info = get_build_info(platform, app_file.file)
+    info.project = project
+    parsed = time.monotonic()
+    save_upload(info, app_file.file, background)
+    logger.info(
+        "Upload ready platform=%s bytes=%s parse_s=%.3f storage_s=%.3f",
+        info.platform.value,
+        info.file_size,
+        parsed - started,
+        time.monotonic() - parsed,
+    )
+    return info
 
-    build_info = get_build_info(platform, app_file_content)
-    upload_id = build_info.upload_id
 
-    logger.debug(f"Starting upload of {upload_id!r}")
+@router.post("/upload", response_class=PlainTextResponse)
+def _plaintext_post_upload(build_info: Annotated[BuildInfo, Depends(_upload_app)]) -> str:
+    return config.get_absolute_url(f"/get/{build_info.upload_id}")
 
-    save_upload(build_info, app_file_content)
 
-    logger.info(f"Successfully uploaded {build_info.bundle_id!r} ({upload_id!r})")
-
+@router.post("/api/upload", response_model=UploadResponse)
+def _json_api_post_upload(build_info: Annotated[BuildInfo, Depends(_upload_app)]) -> BuildInfo:
     return build_info
 
 
-_upload_route_kwargs = {
-    "responses": {
-        InvalidFileTypeError.STATUS_CODE: {
-            "description": InvalidFileTypeError.ERROR_MESSAGE,
-        },
-        UnauthorizedError.STATUS_CODE: {
-            "description": UnauthorizedError.ERROR_MESSAGE,
-        },
-    },
-    "summary": "Upload an iOS/Android app Build",
-    "description": "On swagger UI authenticate in the upper right corner ('Authorize' button).",
-}
-
-
-@router.post("/upload", **_upload_route_kwargs)
-def _plaintext_post_upload(
-    app_file: UploadFile = File(description="An `.ipa` or `.apk` build"),
-) -> PlainTextResponse:
-    build_info = _upload_app(app_file)
-
-    return PlainTextResponse(
-        content=get_absolute_url(f"/get/{build_info.upload_id}"),
-    )
-
-
-@router.post("/api/upload", **_upload_route_kwargs)
-def _json_api_post_upload(
-    app_file: UploadFile = File(description="An `.ipa` or `.apk` build"),
-) -> BuildInfo:
-    return _upload_app(app_file)
-
-
-async def _api_delete_app_upload(
-    upload_id: str = Path(),
-) -> PlainTextResponse:
-    get_upload_asserted_platform(upload_id)
-
+@router.delete("/api/delete/{upload_id}", response_class=PlainTextResponse)
+@router.delete("/delete/{upload_id}", deprecated=True, response_class=PlainTextResponse)
+def _api_delete_app_upload(upload_id: str, project: Project) -> str:
+    if load_build_info(upload_id).project != project:
+        raise NotFoundError()
     delete_upload(upload_id)
-    logger.info(f"Upload {upload_id!r} deleted successfully")
-
-    return PlainTextResponse(status_code=200, content="Upload deleted successfully")
+    return "Upload deleted successfully"
 
 
-router.delete(
-    "/api/delete/{upload_id}",
-    summary="Delete an uploaded app build",
-    response_class=PlainTextResponse,
-)(_api_delete_app_upload)
-
-router.delete(
-    "/delete/{upload_id}",
-    deprecated=True,
-    summary="Delete an uploaded app build. Deprecated, use /api/delete/UPLOAD_ID instead",
-    response_class=PlainTextResponse,
-)(_api_delete_app_upload)
-
-
-@router.get(
-    "/api/bundle/{bundle_id}/latest_upload",
-    summary="Retrieve the latest upload from a bundle ID",
-)
+@router.get("/api/bundle/{bundle_id}/latest_upload", response_model=UploadResponse)
 def api_get_latest_upload_by_bundle_id(
-    bundle_id: str = Path(
-        pattern=r"^[a-zA-Z0-9\.\-\_]{1,256}$",
-    ),
+    project: Project,
+    bundle_id: str = Path(pattern=r"^[a-zA-Z0-9.\-_]{1,256}$"),
 ) -> BuildInfo:
-    upload_id = get_latest_upload_id_by_bundle_id(bundle_id)
-
+    upload_id = get_latest_upload_id_by_bundle_id(bundle_id, project)
     if not upload_id:
         raise NotFoundError()
-
-    get_upload_asserted_platform(upload_id)
-    return load_build_info(upload_id)
+    info = load_build_info(upload_id)
+    if info.project != project or info.bundle_id != bundle_id:
+        raise NotFoundError()
+    return info

@@ -14,6 +14,9 @@ start: ## Start a production like server
 dev: ## Start the local developent server
 	uvicorn --host=0.0.0.0 --port=8000 app_distribution_server.app:app --reload
 
+test: ## Run HTTP and storage regression tests in a disposable filesystem
+	python -m pytest -q
+
 lint: ## Lint the code according to the standards
 	ruff check .
 	ruff format --check .
@@ -24,5 +27,5 @@ format: ## Format the code according to the standards
 	ruff format .
 
 lock-deps: ## Lock dependencies to requirements.txt
-	pip-compile --strip-extras requirements-dev.in > requirements-dev.txt
-	pip-compile --strip-extras requirements.in > requirements.txt
+	pip-compile --allow-unsafe --strip-extras requirements.in
+	pip-compile --strip-extras requirements-dev.in

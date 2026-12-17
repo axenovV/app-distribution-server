@@ -16,7 +16,14 @@ from app_distribution_server.errors import (
     UserError,
     status_codes_to_default_exception_types,
 )
-from app_distribution_server.routers import api_router, app_files_router, health_router, html_router, udid_router
+from app_distribution_server.routers import (
+    api_router,
+    app_files_router,
+    health_router,
+    history_router,
+    html_router,
+    udid_router,
+)
 
 app = FastAPI(
     title=APP_TITLE,
@@ -36,6 +43,11 @@ def add_head_routes(router: APIRouter) -> APIRouter:
     """
     for route in router.routes:
         if isinstance(route, APIRoute) and "GET" in route.methods:
+            if any(
+                isinstance(other, APIRoute) and other.path == route.path and "HEAD" in other.methods
+                for other in router.routes
+            ):
+                continue
             new_route = copy(route)
             new_route.methods = {"HEAD"}
             new_route.include_in_schema = False
@@ -49,6 +61,7 @@ app.include_router(add_head_routes(html_router.router))
 app.include_router(add_head_routes(app_files_router.router))
 app.include_router(add_head_routes(udid_router.router))
 app.include_router(health_router.router)
+app.include_router(history_router.router)
 
 
 @app.exception_handler(UserError)
@@ -57,7 +70,7 @@ async def exception_handler(
     exception: FastApiHTTPException | StarletteHTTPException,
 ) -> Response:
     if request.url.path.startswith("/api/"):
-        return PlainTextResponse(content=exception.detail)
+        return PlainTextResponse(content=exception.detail, status_code=exception.status_code)
 
     return await html_router.render_error_page(request, exception)
 

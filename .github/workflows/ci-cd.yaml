@@ -25,6 +25,7 @@ jobs:
       - run: make install-deps
 
       - run: make lint
+      - run: make test
 
   build_and_push:
     name: Build and push image
